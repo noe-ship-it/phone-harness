@@ -327,5 +327,76 @@ class ResolvePrimary(unittest.TestCase):
         self.assertNotIn("no-adb", str(cm.exception))
 
 
+class AwakeBackground(unittest.TestCase):
+    def test_bg_lets_child_own_pidfile_when_launcher_pid_differs(self):
+        """Windows venv launchers give Popen a different pid than the child interpreter (#283)."""
+        import io
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pidfile = Path(tmp) / "awake.pid"
+            launcher_pid = 11111
+            real_child_pid = 22222
+            live_pids = {launcher_pid, real_child_pid}
+            child_entered_awake = []
+            child_exited = [False]
+
+            def fake_kill(pid, sig):
+                if pid not in live_pids:
+                    raise OSError("no such process")
+
+            def fake_awake(mirror=True):
+                child_entered_awake.append(mirror)
+                return 0
+
+            def run_child_during_wait(_seconds):
+                # Simulate the spawned `--fg` child running under a different PID
+                # while the Windows venv launcher stub (`launcher_pid`) is still alive.
+                with unittest.mock.patch.object(android_mod.os, "getpid", return_value=real_child_pid), \
+                     unittest.mock.patch.object(android_mod, "_awake", side_effect=fake_awake):
+                    android_mod._cli(["awake", "--fg", "--no-mirror"])
+                if not child_entered_awake:
+                    child_exited[0] = True
+
+            fake_proc = unittest.mock.Mock()
+            fake_proc.pid = launcher_pid
+            fake_proc.poll.side_effect = lambda: 0 if child_exited[0] else None
+
+            out = io.StringIO()
+            with unittest.mock.patch.object(android_mod, "_pidfile", return_value=pidfile), \
+                 unittest.mock.patch.object(android_mod, "_load", return_value={}), \
+                 unittest.mock.patch.object(android_mod.os, "kill", side_effect=fake_kill), \
+                 unittest.mock.patch.object(android_mod.subprocess, "Popen", return_value=fake_proc), \
+                 unittest.mock.patch.object(android_mod.time, "sleep", side_effect=run_child_during_wait), \
+                 unittest.mock.patch.object(android_mod.sys, "stdout", out):
+                rc = android_mod._cli(["awake", "--bg", "--no-mirror"])
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(child_entered_awake, [False])
+            self.assertEqual(pidfile.read_text().strip(), str(real_child_pid))
+            self.assertIn(f"pid {real_child_pid}", out.getvalue())
+
+    def test_bg_returns_error_when_child_exits_early(self):
+        import io
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pidfile = Path(tmp) / "awake.pid"
+            fake_proc = unittest.mock.Mock()
+            fake_proc.pid = 33333
+            fake_proc.poll.return_value = 1
+
+            out = io.StringIO()
+            with unittest.mock.patch.object(android_mod, "_pidfile", return_value=pidfile), \
+                 unittest.mock.patch.object(android_mod, "_load", return_value={}), \
+                 unittest.mock.patch.object(android_mod.subprocess, "Popen", return_value=fake_proc), \
+                 unittest.mock.patch.object(android_mod.time, "sleep"), \
+                 unittest.mock.patch.object(android_mod.sys, "stdout", out):
+                rc = android_mod._cli(["awake", "--bg", "--no-mirror"])
+
+            self.assertEqual(rc, 1)
+            self.assertFalse(pidfile.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

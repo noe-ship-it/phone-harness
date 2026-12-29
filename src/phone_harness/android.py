@@ -971,15 +971,14 @@ def _cli(args):
                  "--fg"] + (["--no-mirror"] if not mirror else []),
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 start_new_session=True)
-            _pidfile().parent.mkdir(parents=True, exist_ok=True)
-            _pidfile().write_text(str(child.pid))
             time.sleep(2)
             if child.poll() is None:
-                print(f"awake in background (pid {child.pid}); phone-harness android rest to end")
-            else:
-                print(term.err("awake exited at once — is a phone connected? try without --bg",
-                               sys.stdout))
-            return 0 if child.poll() is None else 1
+                pid = _awake_pid() or child.pid
+                print(f"awake in background (pid {pid}); phone-harness android rest to end")
+                return 0
+            print(term.err("awake exited at once — is a phone connected? try without --bg",
+                           sys.stdout))
+            return 1
         _pidfile().parent.mkdir(parents=True, exist_ok=True)
         _pidfile().write_text(str(os.getpid()))
         return _awake(mirror=mirror)
